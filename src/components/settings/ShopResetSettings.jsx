@@ -3,6 +3,7 @@ import { DatabaseBackup, Download, Upload, Loader2, RotateCcw, Eraser, Trash2, F
 import SettingsCard from './SettingsCard';
 import DangerActionModal from './DangerActionModal';
 import { usePOS } from '../../context/POSContext';
+import { useBranch } from '../../context/BranchContext';
 import { SHOP_BACKUP_TYPE } from '../../services/posService';
 import { downloadJsonFile, readFileAsText, shopBackupFileName } from '../../utils/download';
 import { formatDateTime, formatNumber } from '../../utils/formatters';
@@ -41,6 +42,7 @@ const RESET_LEVELS = [
  * รีเซ็ตร้าน 3 ระดับ + สำรอง/กู้คืนข้อมูลทั้งร้าน (เฉพาะผู้ดูแลระบบ)
  */
 export default function ShopResetSettings() {
+  const branchCtx = useBranch();
   const { dbMode, isOffline, pendingSyncCount, exportShopBackup, restoreShopBackup, resetShop, showToast } = usePOS();
   const fileRef = useRef(null);
   const [exporting, setExporting] = useState(false);
@@ -127,6 +129,13 @@ export default function ShopResetSettings() {
 
   return (
     <div className="space-y-3.5">
+      {/* ระบบสาขา (beta 0.5.1): สำรอง กู้คืน และรีเซ็ต มีผลเฉพาะสาขาที่เลือกอยู่ */}
+      {branchCtx.enabled && (
+        <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800">
+          ทุกเมนูในหน้านี้มีผลเฉพาะสาขา <b>{branchCtx.branch.name || branchCtx.branch.code}</b> ({branchCtx.branch.code}) — สาขาอื่นไม่ถูกแตะ
+          และไฟล์สำรองกู้คืนได้เฉพาะสาขาเดิมของไฟล์
+        </div>
+      )}
       {/* สำรองข้อมูลทั้งร้าน */}
       <SettingsCard
         icon={DatabaseBackup}

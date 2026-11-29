@@ -7,6 +7,7 @@ import { summarizeSplitPayments } from '../utils/payments';
 import { calculateCustomerCredit, checkCreditSale } from '../utils/credit';
 import { hasPermission, canAccessTab, applyRoleConfig, applyDisabledModules } from '../utils/rbac';
 import { validateTransfer, getWarehouseQty, SALES_WAREHOUSE_ID } from '../utils/warehouses';
+import { scopedStorageKey } from '../utils/branchScope';
 import {
   calculateReservedByProduct,
   validateSalesOrderItems,
@@ -15,7 +16,7 @@ import {
 
 const SESSION_STORAGE_KEY = 'siampos_session_v1';
 
-export const APP_VERSION = 'version beta 0.5.0';
+export const APP_VERSION = 'version beta 0.5.1';
 const HELD_BILLS_STORAGE_KEY = 'siampos_held_bills_v1';
 
 const POSContext = createContext(null);
@@ -61,7 +62,7 @@ export function POSProvider({ children, scope = 'all' }) {
   // โหลดรายชื่อผู้ใช้จากเครื่องทันที เพื่อไม่ให้หน้าจอเปิดทุกเมนูชั่วขณะก่อนโหลดข้อมูลเสร็จ
   const [users, setUsers] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem('siampos_users_v1') || '[]');
+      const saved = JSON.parse(localStorage.getItem(scopedStorageKey('siampos_users_v1')) || '[]');
       return Array.isArray(saved) ? saved : [];
     } catch {
       return [];
@@ -69,7 +70,7 @@ export function POSProvider({ children, scope = 'all' }) {
   });
   const [sessionUserId, setSessionUserId] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null')?.userId || null;
+      return JSON.parse(localStorage.getItem(scopedStorageKey(SESSION_STORAGE_KEY)) || 'null')?.userId || null;
     } catch {
       return null;
     }
@@ -147,7 +148,7 @@ export function POSProvider({ children, scope = 'all' }) {
   // รายการพักบิล (Held Bills) บันทึกลง LocalStorage
   const [heldBills, setHeldBills] = useState(() => {
     try {
-      const saved = localStorage.getItem(HELD_BILLS_STORAGE_KEY);
+      const saved = localStorage.getItem(scopedStorageKey(HELD_BILLS_STORAGE_KEY));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -156,7 +157,7 @@ export function POSProvider({ children, scope = 'all' }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(HELD_BILLS_STORAGE_KEY, JSON.stringify(heldBills));
+      localStorage.setItem(scopedStorageKey(HELD_BILLS_STORAGE_KEY), JSON.stringify(heldBills));
     } catch (e) {
       console.error('Failed to save held bills:', e);
     }
@@ -1951,7 +1952,7 @@ export function POSProvider({ children, scope = 'all' }) {
       setFailedPinAttempts({ count: 0, lockedUntil: 0 });
       setSessionUserId(user.id);
       try {
-        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ userId: user.id, at: now }));
+        localStorage.setItem(scopedStorageKey(SESSION_STORAGE_KEY), JSON.stringify({ userId: user.id, at: now }));
       } catch {
         // ignore storage errors
       }
@@ -1965,7 +1966,7 @@ export function POSProvider({ children, scope = 'all' }) {
     setSessionUserId(null);
     clearCart();
     try {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(scopedStorageKey(SESSION_STORAGE_KEY));
     } catch {
       // ignore storage errors
     }
@@ -1975,7 +1976,7 @@ export function POSProvider({ children, scope = 'all' }) {
   const clearSession = useCallback(() => {
     setSessionUserId(null);
     try {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(scopedStorageKey(SESSION_STORAGE_KEY));
     } catch {
       // ignore storage errors
     }
@@ -2034,7 +2035,7 @@ export function POSProvider({ children, scope = 'all' }) {
         if (!authEnabled) {
           setSessionUserId(savedUser.id);
           try {
-            localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ userId: savedUser.id, at: Date.now() }));
+            localStorage.setItem(scopedStorageKey(SESSION_STORAGE_KEY), JSON.stringify({ userId: savedUser.id, at: Date.now() }));
           } catch {
             // ignore storage errors
           }

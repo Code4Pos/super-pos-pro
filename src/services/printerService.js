@@ -4,6 +4,7 @@ import { PAYMENT_METHOD_LABELS, getOrderPayments } from '../utils/payments';
 import { calculateOrderVat, bahtText } from '../utils/tax';
 import { SHOP_CONFIG_KEYS, SHOP_CONFIG_DEFAULTS, normalizeShopConfig } from '../utils/shopConfig';
 import { loadImage } from '../utils/imageTools';
+import { scopedStorageKey } from '../utils/branchScope';
 import { isNativePrinterAvailable, nativePrintHtml, bluetoothWrite, bluetoothStatus, bytesToBase64 } from './nativePrinter';
 
 function formatBranch(branch) {
@@ -11,6 +12,7 @@ function formatBranch(branch) {
 }
 
 const PRINTER_SETTINGS_KEY = 'siampos_printer_settings_v2';
+// ค่าตั้งร้านแยกตามสาขา (beta 0.5.1: สาขาอื่นนอกจากสำนักงานใหญ่ใช้ key ต่อท้ายรหัสสาขา)
 const SHOP_SETTINGS_KEY = 'siampos_shop_settings_v1';
 
 // ค่าตั้งข้อมูลร้าน ภาษี และพร้อมเพย์ ที่ใช้ร่วมกันทุกเครื่อง (ซิงค์กับตาราง shop_settings บนฐานข้อมูล)
@@ -1478,7 +1480,7 @@ export const printerService = {
 
   getLocalShopSettings() {
     try {
-      const rawShop = localStorage.getItem(SHOP_SETTINGS_KEY);
+      const rawShop = localStorage.getItem(scopedStorageKey(SHOP_SETTINGS_KEY));
       if (rawShop) {
         const saved = { ...DEFAULT_SHOP_SETTINGS, ...JSON.parse(rawShop) };
         return { ...saved, ...normalizeShopConfig(saved) };
@@ -1518,14 +1520,14 @@ export const printerService = {
       const hasShopChange = SHARED_SHOP_SETTING_KEYS.some((k) =>
         Object.prototype.hasOwnProperty.call(newSettings || {}, k)
       );
-      if (hasShopChange || !localStorage.getItem(SHOP_SETTINGS_KEY)) {
+      if (hasShopChange || !localStorage.getItem(scopedStorageKey(SHOP_SETTINGS_KEY))) {
         const prevShop = this.getLocalShopSettings();
         const nextShop = {
           ...prevShop,
           ...pickSharedShopFields(merged),
           updated_at: hasShopChange ? new Date().toISOString() : prevShop.updated_at || null,
         };
-        localStorage.setItem(SHOP_SETTINGS_KEY, JSON.stringify(nextShop));
+        localStorage.setItem(scopedStorageKey(SHOP_SETTINGS_KEY), JSON.stringify(nextShop));
       }
     } catch (e) {
       console.error('Failed to save printer settings:', e);
@@ -1544,7 +1546,7 @@ export const printerService = {
         ...pickSharedShopFields(remoteShop),
         updated_at: remoteShop.updated_at || new Date().toISOString(),
       };
-      localStorage.setItem(SHOP_SETTINGS_KEY, JSON.stringify(shopPayload));
+      localStorage.setItem(scopedStorageKey(SHOP_SETTINGS_KEY), JSON.stringify(shopPayload));
       const raw = localStorage.getItem(PRINTER_SETTINGS_KEY);
       const current = raw ? JSON.parse(raw) : {};
       const nextPrinter = { ...DEFAULT_PRINTER_SETTINGS, ...current, ...pickSharedShopFields(shopPayload) };

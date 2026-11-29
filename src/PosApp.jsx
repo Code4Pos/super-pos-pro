@@ -3,6 +3,7 @@ import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import { POSProvider, usePOS } from './context/POSContext';
 import { posService } from './services/posService';
 import { canAccessAnyAdminTab } from './utils/rbac';
+import { scopedStorageKey } from './utils/branchScope';
 import Header from './components/layout/Header';
 import POSPage from './pages/POSPage';
 import LoginScreen from './components/auth/LoginScreen';
@@ -24,7 +25,7 @@ function PosAppContent() {
         sessionStorage.setItem(ENTRY_SESSION_KEY, 'pos');
         return false;
       }
-      if (localStorage.getItem('siampos_pending_pos_action_v1')) {
+      if (localStorage.getItem(scopedStorageKey('siampos_pending_pos_action_v1'))) {
         sessionStorage.setItem(ENTRY_SESSION_KEY, 'pos');
         return false;
       }
@@ -47,7 +48,7 @@ function PosAppContent() {
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get('mode') === 'select' || params.get('mode') === 'pos') return;
-      if (localStorage.getItem('siampos_pending_pos_action_v1')) return;
+      if (localStorage.getItem(scopedStorageKey('siampos_pending_pos_action_v1'))) return;
       if (sessionStorage.getItem(ENTRY_SESSION_KEY) === 'pos') return;
       const { defaultMode } = posService.getDeviceSettings();
       if (defaultMode === 'admin' && canAccessAnyAdminTab(currentUser)) {

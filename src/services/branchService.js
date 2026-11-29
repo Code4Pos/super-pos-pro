@@ -9,6 +9,7 @@ import { BRANCH_STORAGE_KEYS, isNetworkError, posService } from './posService';
 import { printerService } from './printerService';
 import { normalizeBranchCode } from '../utils/docNumbers';
 import { normalizeBranches } from '../utils/branches';
+import { getBranchSchemaReady, setBranchSchemaReady } from '../utils/branchScope';
 
 export const MEMBER_ROLE_LABELS = {
   owner: 'เจ้าของร้าน',
@@ -215,7 +216,8 @@ export const branchService = {
    * - ออฟไลน์ = ใช้สิทธิ์ล่าสุดที่เก็บในเครื่อง (ของบัญชีเดียวกัน) ไม่มี = status 'offline'
    */
   async loadAccess(userId = '') {
-    if (!supabase) return { status: 'ok', access: demoAccess() };
+    if (!supabase) return { status: 'ok', access: demoAccess(), schemaReady: true };
+    const schemaReady = await this.checkBranchSchema();
     try {
       const { data, error } = await supabase.rpc('siampos_my_access');
       if (error) {
@@ -224,16 +226,38 @@ export const branchService = {
       }
       const access = normalizeAccess(data);
       writeJson(BRANCH_STORAGE_KEYS.BRANCH_ACCESS, { ...access, cached_at: new Date().toISOString() });
-      return { status: 'ok', access };
+      return { status: 'ok', access, schemaReady };
     } catch (err) {
       const cached = readJson(BRANCH_STORAGE_KEYS.BRANCH_ACCESS, null);
       if (cached && (!userId || cached.user_id === userId)) {
-        return { status: 'ok', access: normalizeAccess(cached), offline: true };
+        return { status: 'ok', access: normalizeAccess(cached), offline: true, schemaReady };
       }
       if (isNetworkError(err) || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         return { status: 'offline', access: null };
       }
       throw err;
+    }
+  },
+
+  /**
+   * ฐานข้อมูลรัน Migration beta 0.5.1 (แยกข้อมูลตามสาขา) แล้วหรือยัง — เก็บผลไว้ในเครื่องใช้ตอนออฟไลน์
+   * ยังไม่รัน = เข้าได้เฉพาะสำนักงานใหญ่ และไม่กรองข้อมูลตามสาขา
+   */
+  async checkBranchSchema() {
+    if (!supabase) return true;
+    try {
+      const { data, error } = await supabase.rpc('siampos_branch_data_ready');
+      if (error) {
+        if (isMissingFunctionError(error)) {
+          setBranchSchemaReady(false);
+          return false;
+        }
+        throw error;
+      }
+      setBranchSchemaReady(data === true);
+      return data === true;
+    } catch {
+      return getBranchSchemaReady();
     }
   },
 

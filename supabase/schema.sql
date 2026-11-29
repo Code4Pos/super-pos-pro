@@ -438,7 +438,7 @@ INSERT INTO categories (id, name, icon, color) VALUES
   ('snacks', 'ขนมขบเคี้ยว & นม', 'Cookie', 'purple'),
   ('household', 'ของใช้ในครัวเรือน', 'Sparkles', 'emerald'),
   ('packaging', 'ถุงพลาสติก & บรรจุภัณฑ์', 'ShoppingBag', 'slate')
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO units (id, name) VALUES
   ('unit-1', 'ชิ้น'),
@@ -449,7 +449,7 @@ INSERT INTO units (id, name) VALUES
   ('unit-6', 'ซอง'),
   ('unit-7', 'ถุง'),
   ('unit-8', 'โหล')
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO products (sku, barcode, name, category_id, unit, cost_price, retail_price, wholesale_price, wholesale_min_qty, is_wholesale_enabled, stock, min_stock, pack_size, image_url) VALUES
   ('BEV-001', '8851959132012', 'น้ำดื่มคริสตัล 600 มล. (แพ็ค 12 ขวด)', 'beverages', 'แพ็ค', 44.00, 58.00, 50.00, 5, true, 85, 15, '12 ขวด/แพ็ค', 'https://images.unsplash.com/photo-1548839140-29a749e1cf4d?auto=format&fit=crop&w=400&q=80'),
@@ -466,14 +466,14 @@ INSERT INTO products (sku, barcode, name, category_id, unit, cost_price, retail_
   ('HOU-001', '8851932150125', 'น้ำยาล้างจาน ซันไลต์ เลมอนเทอร์โบ 500 มล.', 'household', 'ถุงเติม', 23.00, 32.00, 27.50, 6, true, 8, 15, 'ถุงเติม 500 มล.', 'https://images.unsplash.com/photo-1585421514738-01798e348b17?auto=format&fit=crop&w=400&q=80'),
   ('HOU-002', '8850007210118', 'ผงซักฟอก บรีส เอกเซล 1,500 กรัม', 'household', 'ถุง', 98.00, 135.00, 118.00, 4, true, 6, 10, '1.5 กก./ถุง', 'https://images.unsplash.com/photo-1582735689369-4fe89db7114c?auto=format&fit=crop&w=400&q=80'),
   ('PKG-001', '8859001102011', 'ถุงหูหิ้วใส เกรด A ขนาด 8x16 นิ้ว (ครึ่งกิโล)', 'packaging', 'ห่อ', 32.00, 45.00, 38.00, 5, true, 65, 10, '500 กรัม/ห่อ', 'https://images.unsplash.com/photo-1605600659908-0ef719419d41?auto=format&fit=crop&w=400&q=80')
-ON CONFLICT (sku) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO customers (code, name, phone, customer_type, shop_name, address, total_spent, order_count, points) VALUES
   ('CUS-001', 'เจ๊พร มินิมาร์ท (ลูกค้ายี่ปั๊ว)', '081-234-5678', 'wholesale', 'ร้านเจ๊พร ของชำปากซอย 5', '128/4 ซอยสุขุมวิท 55', 28450.00, 18, 284),
   ('CUS-002', 'เฮียชัย ร้านอาหารตามสั่ง', '089-876-5432', 'wholesale', 'ครัวเฮียชัย โต้รุ่ง', '45 ถ.พระราม 4', 15900.00, 12, 159),
   ('CUS-003', 'คุณสมชาย ใจดี', '086-111-2233', 'retail', '-', 'หมู่บ้านสุขสันต์ ซอย 2', 2450.00, 7, 24),
   ('CUS-004', 'ร้านกาแฟโบราณ น้องเมย์', '092-345-6789', 'wholesale', 'เมย์ คอฟฟี่ & ชานม', 'หน้าตลาดสดเทศบาล', 9820.00, 9, 98)
-ON CONFLICT (code) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- =================================================================================
 -- beta 0.3.6 (ส่วน A): บิลขาย / ยกเลิกบิล แบบ Transaction เดียวบนฐานข้อมูล (RPC)
@@ -1299,5 +1299,302 @@ GRANT EXECUTE ON FUNCTION siampos_my_access() TO authenticated;
 GRANT EXECUTE ON FUNCTION siampos_claim_owner(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION siampos_save_branch(JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION siampos_list_members(TEXT) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';
+
+-- =====================================================================
+-- Migration beta 0.5.1: ระบบสาขา รอบ 2A — แยกข้อมูลทุกตารางตามสาขา
+-- !! กด "สำรองทั้งร้าน" (ตั้งค่า › รีเซ็ต & สำรองข้อมูลร้าน) ก่อนรัน !!
+-- - ทุกตารางข้อมูลร้านมีคอลัมน์ branch_id (= branches.code) ข้อมูลเดิมทั้งหมด = สำนักงานใหญ่
+-- - ค่าเริ่มต้นของ branch_id = siampos_current_branch() (สาขาที่ RPC ตั้งไว้ในคำสั่งนั้น ไม่มี = สำนักงานใหญ่)
+--   แอปเวอร์ชันเก่าจึงยังใช้งานได้และเขียนข้อมูลเข้าสำนักงานใหญ่ตามเดิม
+-- - เลขที่เอกสาร/SKU/รหัสลูกค้า ห้ามซ้ำเฉพาะในสาขาเดียวกัน
+-- - categories, units, suppliers, warehouses, shop_settings ใช้ Primary Key (branch_id, id) — id ตายตัว (เช่น 'default', 'wh-front') ซ้ำข้ามสาขาได้
+-- - ตารางอื่นใช้ id ไม่ซ้ำอยู่แล้ว (UUID / สุ่ม) และมี trigger กันย้ายแถวข้ามสาขา
+-- - RPC รายสาขา: create_order_branch, void_order_branch, siampos_adjust_stock_branch, siampos_reset_shop_branch
+-- =====================================================================
+
+-- สาขาสำนักงานใหญ่ (ไม่มี = '00000')
+CREATE OR REPLACE FUNCTION siampos_hq_branch()
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT COALESCE((SELECT code FROM branches WHERE is_headquarters LIMIT 1), '00000');
+$$;
+
+-- สาขาของคำสั่งปัจจุบัน: ตั้งด้วย siampos_use_branch() ใน RPC รายสาขา ไม่ได้ตั้ง = สำนักงานใหญ่
+CREATE OR REPLACE FUNCTION siampos_current_branch()
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT COALESCE(NULLIF(current_setting('siampos.branch_id', true), ''), siampos_hq_branch());
+$$;
+
+-- ห้ามใส่ SECURITY DEFINER / SET search_path: ค่าที่ set_config ต้องคงอยู่หลังฟังก์ชันจบจนจบ transaction
+CREATE OR REPLACE FUNCTION siampos_use_branch(p_branch_id TEXT)
+RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+  v_branch TEXT := COALESCE(NULLIF(p_branch_id, ''), siampos_hq_branch());
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM branches WHERE code = v_branch) THEN
+    RAISE EXCEPTION 'ไม่พบสาขา %', v_branch;
+  END IF;
+  PERFORM set_config('siampos.branch_id', v_branch, true);
+  RETURN v_branch;
+END;
+$$;
+
+-- กันแก้ข้อมูลข้ามสาขา (เช่น upsert id ที่เป็นของสาขาอื่น)
+CREATE OR REPLACE FUNCTION siampos_guard_branch_id()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.branch_id IS DISTINCT FROM OLD.branch_id THEN
+    RAISE EXCEPTION 'ข้อมูลนี้เป็นของสาขา % แก้จากสาขา % ไม่ได้', OLD.branch_id, NEW.branch_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DO $mig$
+DECLARE
+  t TEXT;
+  v_hq TEXT := siampos_hq_branch();
+  v_tables TEXT[] := ARRAY[
+    'categories', 'units', 'products', 'customers', 'orders', 'order_items', 'customer_payments',
+    'billing_notes', 'stock_ledger', 'tax_invoices', 'tax_notes', 'app_users', 'stock_counts',
+    'product_lots', 'lot_consumptions', 'warehouses', 'inventory_balances', 'stock_transfers',
+    'sales_orders', 'suppliers', 'stock_imports', 'wholesale_rules', 'special_rules', 'shop_settings'
+  ];
+BEGIN
+  FOREACH t IN ARRAY v_tables LOOP
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS branch_id TEXT', t);
+    EXECUTE format('UPDATE %I SET branch_id = %L WHERE branch_id IS NULL', t, v_hq);
+    EXECUTE format('ALTER TABLE %I ALTER COLUMN branch_id SET DEFAULT siampos_current_branch()', t);
+    EXECUTE format('ALTER TABLE %I ALTER COLUMN branch_id SET NOT NULL', t);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (branch_id)', 'idx_' || t || '_branch', t);
+    EXECUTE format('DROP TRIGGER IF EXISTS siampos_guard_branch ON %I', t);
+    EXECUTE format('CREATE TRIGGER siampos_guard_branch BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION siampos_guard_branch_id()', t);
+  END LOOP;
+END
+$mig$;
+
+-- "ห้ามซ้ำ" → "ห้ามซ้ำในสาขา"
+DO $mig$
+DECLARE
+  pair TEXT[];
+  c RECORD;
+  v_pairs TEXT[][] := ARRAY[
+    ARRAY['products', 'sku'],
+    ARRAY['customers', 'code'],
+    ARRAY['orders', 'order_number'],
+    ARRAY['customer_payments', 'receipt_number'],
+    ARRAY['billing_notes', 'billing_number'],
+    ARRAY['tax_invoices', 'invoice_number'],
+    ARRAY['tax_notes', 'note_number'],
+    ARRAY['stock_counts', 'count_number'],
+    ARRAY['stock_imports', 'import_number']
+  ];
+BEGIN
+  FOREACH pair SLICE 1 IN ARRAY v_pairs LOOP
+    FOR c IN
+      SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+      WHERE con.conrelid = pair[1]::regclass AND con.contype = 'u'
+        AND array_length(con.conkey, 1) = 1 AND a.attname = pair[2]
+    LOOP
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', pair[1], c.conname);
+    END LOOP;
+    EXECUTE format('CREATE UNIQUE INDEX IF NOT EXISTS %I ON %I (branch_id, %I)',
+      'uq_' || pair[1] || '_branch_' || pair[2], pair[1], pair[2]);
+  END LOOP;
+END
+$mig$;
+
+-- Primary Key (branch_id, id) ของตารางที่มี id ตายตัว (ลบ FK products.category_id → categories ไปด้วย)
+DO $mig$
+DECLARE
+  t TEXT;
+  v_pk TEXT;
+  v_cols TEXT[];
+BEGIN
+  FOREACH t IN ARRAY ARRAY['categories', 'units', 'suppliers', 'warehouses', 'shop_settings'] LOOP
+    SELECT con.conname, array_agg(a.attname::text ORDER BY a.attname)
+      INTO v_pk, v_cols
+      FROM pg_constraint con
+      JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey)
+      WHERE con.conrelid = t::regclass AND con.contype = 'p'
+      GROUP BY con.conname;
+    IF v_pk IS NOT NULL AND v_cols = ARRAY['branch_id', 'id'] THEN
+      CONTINUE;
+    END IF;
+    IF v_pk IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I CASCADE', t, v_pk);
+    END IF;
+    EXECUTE format('ALTER TABLE %I ADD PRIMARY KEY (branch_id, id)', t);
+  END LOOP;
+END
+$mig$;
+CREATE INDEX IF NOT EXISTS idx_products_category ON products (branch_id, category_id);
+
+-- ---------------------------------------------------------------------
+-- RPC รายสาขา (ห่อฟังก์ชันเดิม: ตั้งสาขาของคำสั่งก่อน แถวที่สร้างภายในจึงได้ branch_id ของสาขานั้น)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION create_order_branch(
+  p_branch_id TEXT,
+  p_order JSONB,
+  p_deductions JSONB DEFAULT '[]'::jsonb,
+  p_ledger JSONB DEFAULT '[]'::jsonb,
+  p_lots JSONB DEFAULT '[]'::jsonb
+)
+RETURNS JSONB LANGUAGE plpgsql AS $$
+DECLARE
+  v_branch TEXT := siampos_use_branch(p_branch_id);
+  v_existing TEXT;
+BEGIN
+  SELECT branch_id INTO v_existing FROM orders WHERE id = (p_order->>'id')::uuid;
+  IF v_existing IS NOT NULL AND v_existing <> v_branch THEN
+    RAISE EXCEPTION 'บิลนี้เป็นของสาขา %', v_existing;
+  END IF;
+  RETURN create_order(p_order, p_deductions, p_ledger, p_lots);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION void_order_branch(
+  p_branch_id TEXT,
+  p_order_id UUID DEFAULT NULL,
+  p_order_number TEXT DEFAULT NULL,
+  p_restores JSONB DEFAULT '[]'::jsonb,
+  p_ledger JSONB DEFAULT '[]'::jsonb,
+  p_lots JSONB DEFAULT '[]'::jsonb
+)
+RETURNS JSONB LANGUAGE plpgsql AS $$
+DECLARE
+  v_branch TEXT := siampos_use_branch(p_branch_id);
+  v_id UUID;
+BEGIN
+  -- เลขที่บิลซ้ำข้ามสาขาได้: หาบิลเฉพาะในสาขานี้
+  SELECT id INTO v_id FROM orders
+    WHERE branch_id = v_branch
+      AND ((p_order_id IS NOT NULL AND id = p_order_id) OR (p_order_id IS NULL AND order_number = p_order_number))
+    LIMIT 1;
+  IF v_id IS NULL THEN
+    RETURN jsonb_build_object('status', 'not_found');
+  END IF;
+  RETURN void_order(v_id, NULL, p_restores, p_ledger, p_lots);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION siampos_adjust_stock_branch(p_branch_id TEXT, p_ref TEXT, p_changes JSONB)
+RETURNS JSONB LANGUAGE plpgsql AS $$
+DECLARE
+  v_branch TEXT := siampos_use_branch(p_branch_id);
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(COALESCE(p_changes, '[]'::jsonb)) c
+    JOIN products p ON p.id::text = c->>'product_id'
+    WHERE p.branch_id <> v_branch
+  ) THEN
+    RAISE EXCEPTION 'มีสินค้าที่ไม่ได้อยู่ในสาขา %', v_branch;
+  END IF;
+  -- รหัสกันส่งซ้ำ: สาขาอื่นนอกจากสำนักงานใหญ่ใส่รหัสสาขานำหน้า (เลขที่เอกสารซ้ำข้ามสาขาได้)
+  RETURN siampos_adjust_stock(
+    CASE WHEN v_branch = siampos_hq_branch() THEN p_ref ELSE v_branch || ':' || p_ref END,
+    p_changes
+  );
+END;
+$$;
+
+-- รีเซ็ตเฉพาะสาขา (siampos_reset_shop เดิมไม่มีพารามิเตอร์สาขา = สำนักงานใหญ่)
+CREATE OR REPLACE FUNCTION siampos_reset_shop(p_level INTEGER, p_reset_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_branch TEXT := siampos_current_branch();
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'authenticated' THEN
+    RAISE EXCEPTION 'ต้องล็อกอินบัญชีร้านก่อนรีเซ็ต';
+  END IF;
+  IF p_level NOT IN (1, 2, 3) THEN
+    RAISE EXCEPTION 'ระดับการรีเซ็ตไม่ถูกต้อง';
+  END IF;
+
+  -- ระดับ 1: เอกสารการขายและความเคลื่อนไหวทั้งหมดของสาขา (ไม่แตะยอดสต็อกและล็อตคงเหลือ)
+  DELETE FROM order_items WHERE branch_id = v_branch;
+  DELETE FROM customer_payments WHERE branch_id = v_branch;
+  DELETE FROM billing_notes WHERE branch_id = v_branch;
+  DELETE FROM tax_notes WHERE branch_id = v_branch;
+  DELETE FROM tax_invoices WHERE branch_id = v_branch;
+  DELETE FROM orders WHERE branch_id = v_branch;
+  DELETE FROM stock_ledger WHERE branch_id = v_branch;
+  DELETE FROM stock_imports WHERE branch_id = v_branch;
+  DELETE FROM stock_transfers WHERE branch_id = v_branch;
+  DELETE FROM stock_counts WHERE branch_id = v_branch;
+  DELETE FROM sales_orders WHERE branch_id = v_branch;
+  DELETE FROM lot_consumptions WHERE branch_id = v_branch;
+
+  IF p_level = 1 THEN
+    UPDATE customers SET total_spent = 0, order_count = 0, points = 0 WHERE branch_id = v_branch;
+  END IF;
+
+  -- ระดับ 2: ข้อมูลหลักทั้งหมดของสาขา + ผู้ใช้ที่ไม่ใช่ผู้ดูแลระบบ
+  IF p_level >= 2 THEN
+    DELETE FROM product_lots WHERE branch_id = v_branch;
+    DELETE FROM inventory_balances WHERE branch_id = v_branch;
+    DELETE FROM warehouses WHERE branch_id = v_branch;
+    DELETE FROM wholesale_rules WHERE branch_id = v_branch;
+    DELETE FROM special_rules WHERE branch_id = v_branch;
+    DELETE FROM products WHERE branch_id = v_branch;
+    DELETE FROM categories WHERE branch_id = v_branch;
+    DELETE FROM units WHERE branch_id = v_branch;
+    DELETE FROM customers WHERE branch_id = v_branch;
+    DELETE FROM suppliers WHERE branch_id = v_branch;
+    DELETE FROM app_users WHERE branch_id = v_branch AND role <> 'admin';
+  END IF;
+
+  -- ระดับ 3: ทุกอย่างของสาขา แล้วเริ่มค่าตั้งร้านของสาขาใหม่ (แอปจะเข้าสู่ขั้นตอนสร้างร้าน)
+  IF p_level = 3 THEN
+    DELETE FROM app_users WHERE branch_id = v_branch;
+    DELETE FROM shop_settings WHERE branch_id = v_branch;
+    INSERT INTO shop_settings (branch_id, id, config, updated_at)
+    VALUES (v_branch, 'default', jsonb_build_object('shopResetId', p_reset_id, 'shopResetAt', NOW(), 'setupRequired', true), NOW());
+  ELSE
+    INSERT INTO shop_settings (branch_id, id, config, updated_at)
+    VALUES (v_branch, 'default', jsonb_build_object('shopResetId', p_reset_id, 'shopResetAt', NOW()), NOW())
+    ON CONFLICT (branch_id, id) DO UPDATE
+      SET config = COALESCE(shop_settings.config, '{}'::jsonb) || jsonb_build_object('shopResetId', p_reset_id, 'shopResetAt', NOW()),
+          updated_at = NOW();
+  END IF;
+
+  RETURN jsonb_build_object('level', p_level, 'reset_id', p_reset_id, 'branch_id', v_branch);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION siampos_reset_shop_branch(p_branch_id TEXT, p_level INTEGER, p_reset_id TEXT)
+RETURNS JSONB LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM siampos_use_branch(p_branch_id);
+  RETURN siampos_reset_shop(p_level, p_reset_id);
+END;
+$$;
+
+-- แอปใช้ตรวจว่ารัน Migration นี้แล้ว
+CREATE OR REPLACE FUNCTION siampos_branch_data_ready()
+RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT TRUE $$;
+
+REVOKE ALL ON FUNCTION siampos_use_branch(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION create_order_branch(TEXT, JSONB, JSONB, JSONB, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION void_order_branch(TEXT, UUID, TEXT, JSONB, JSONB, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION siampos_adjust_stock_branch(TEXT, TEXT, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION siampos_reset_shop(INTEGER, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION siampos_reset_shop_branch(TEXT, INTEGER, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION siampos_use_branch(TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION create_order_branch(TEXT, JSONB, JSONB, JSONB, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION void_order_branch(TEXT, UUID, TEXT, JSONB, JSONB, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_adjust_stock_branch(TEXT, TEXT, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_reset_shop(INTEGER, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_reset_shop_branch(TEXT, INTEGER, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_branch_data_ready() TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_current_branch() TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_hq_branch() TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

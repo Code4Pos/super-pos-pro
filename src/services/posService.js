@@ -1,4 +1,5 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase as rawSupabase, isSupabaseConfigured } from '../lib/supabase';
+import { createBranchScopedClient, scopedStorageKey, getDataBranchId, isNonHeadquartersBranch, getActiveBranch } from '../utils/branchScope';
 import { B2B_CUSTOMER_DEFAULTS, normalizeB2BFields } from '../utils/credit';
 import { calculateOrderVat } from '../utils/tax';
 import { getDocumentTemplate, nextDocumentNumber, resolveDocumentTemplate, normalizeBranchCode } from '../utils/docNumbers';
@@ -35,6 +36,10 @@ import {
   INITIAL_SUPPLIERS,
   INITIAL_ORDERS,
 } from '../data/mockData';
+
+// Supabase ที่กรอง/ใส่ branch_id ของสาขาที่เลือกอยู่ให้อัตโนมัติ (beta 0.5.1 — utils/branchScope.js)
+// ยังไม่รัน Migration beta 0.5.1 หรือยังไม่เลือกสาขา = ทำงานแบบเดิม
+const supabase = createBranchScopedClient(rawSupabase);
 
 const STORAGE_KEYS = {
   PRODUCTS: 'siampos_products_v1',
@@ -86,12 +91,23 @@ export const BRANCH_STORAGE_KEYS = {
 // ตะกร้าที่พักไว้ (เก็บโดย POSContext) ต้องล้างเมื่อร้านถูกรีเซ็ต
 const HELD_BILLS_KEY = 'siampos_held_bills_v1';
 
+// สาขาใหม่ (ไม่ใช่สำนักงานใหญ่) เริ่มว่างเปล่า ไม่ใช้ข้อมูลตัวอย่าง
+function newBranchSeed(key, fallback) {
+  if (!isNonHeadquartersBranch()) return fallback;
+  if ([STORAGE_KEYS.PRODUCTS, STORAGE_KEYS.CUSTOMERS, STORAGE_KEYS.ORDERS, STORAGE_KEYS.SUPPLIERS].includes(key)) return [];
+  if (key === STORAGE_KEYS.CATEGORIES && Array.isArray(fallback)) return fallback.filter((c) => c.id === 'all');
+  return fallback;
+}
+
+// key ในเครื่องแยกตามสาขาที่เลือกอยู่ (สำนักงานใหญ่ = key เดิม)
 function getLocal(key, fallback) {
+  const storageKey = scopedStorageKey(key);
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) {
-      localStorage.setItem(key, JSON.stringify(fallback));
-      return fallback;
+      const seed = newBranchSeed(key, fallback);
+      localStorage.setItem(storageKey, JSON.stringify(seed));
+      return seed;
     }
     return JSON.parse(raw);
   } catch {
@@ -101,7 +117,7 @@ function getLocal(key, fallback) {
 
 function setLocal(key, data) {
   try {
-    localStorage.setItem(key, JSON.stringify(data));
+    localStorage.setItem(scopedStorageKey(key), JSON.stringify(data));
   } catch (err) {
     console.error('Failed to save to localStorage:', err);
   }
@@ -1123,9 +1139,25 @@ function isMissingRpcError(error) {
 }
 
 // คืนค่า { ok, data, networkError, missing }
+// RPC ที่มีรุ่นรายสาขา (Migration beta 0.5.1): ส่งรหัสสาขาที่เลือกอยู่ไปด้วย
+const BRANCH_RPC_NAMES = {
+  create_order: 'create_order_branch',
+  void_order: 'void_order_branch',
+  siampos_adjust_stock: 'siampos_adjust_stock_branch',
+  siampos_reset_shop: 'siampos_reset_shop_branch',
+};
+
+function branchRpcCall(name, params) {
+  const branchId = getDataBranchId();
+  if (branchId && BRANCH_RPC_NAMES[name]) {
+    return supabase.rpc(BRANCH_RPC_NAMES[name], { p_branch_id: branchId, ...params });
+  }
+  return supabase.rpc(name, params);
+}
+
 async function callRpc(name, params) {
   try {
-    const { data, error } = await supabase.rpc(name, params);
+    const { data, error } = await branchRpcCall(name, params);
     if (!error) return { ok: true, data };
     if (isNetworkError(error)) return { ok: false, networkError: true };
     if (isMissingRpcError(error)) return { ok: false, missing: true };
@@ -1514,7 +1546,7 @@ function clearLocalShopData(level) {
   const empty = (key) => setLocal(STORAGE_KEYS[key], key === 'PRODUCT_META' || key === 'CUSTOMER_META' ? {} : []);
   RESET_LEVEL1_KEYS.forEach(empty);
   try {
-    localStorage.removeItem(HELD_BILLS_KEY);
+    localStorage.removeItem(scopedStorageKey(HELD_BILLS_KEY));
   } catch {
     // ignore
   }
@@ -1816,7 +1848,7 @@ export const posService = {
 
         return {
           mode: 'supabase',
-          categories: categories.length > 1 ? categories : INITIAL_CATEGORIES,
+          categories: categories.length > 1 || isNonHeadquartersBranch() ? categories : INITIAL_CATEGORIES,
           units: [],
           products: syncedSupaProducts,
           trashedProducts: [],
@@ -2264,7 +2296,7 @@ export const posService = {
 
         return {
           mode: 'supabase',
-          categories: categories.length > 1 ? categories : INITIAL_CATEGORIES,
+          categories: categories.length > 1 || isNonHeadquartersBranch() ? categories : INITIAL_CATEGORIES,
           units: syncedUnits.length > 0 ? syncedUnits : localUnits,
           products: syncedSupaProducts,
           trashedProducts: mergedTrash,
@@ -3366,11 +3398,14 @@ export const posService = {
       return { synced: 0, remaining: queue.length, failed: 0 };
     }
     offlineFlushRunning = true;
+    // คิวเป็นของสาขาที่เลือกอยู่ตอนเริ่มซิงค์ (beta 0.5.1) ถ้าสลับสาขาระหว่างซิงค์ให้หยุด แล้วเก็บรายการที่เหลือไว้ในคิวของสาขาเดิม
+    const queueStorageKey = scopedStorageKey(STORAGE_KEYS.OFFLINE_QUEUE);
     try {
     let synced = 0;
     let failed = 0;
     let index = 0;
     for (; index < queue.length; index += 1) {
+      if (scopedStorageKey(STORAGE_KEYS.OFFLINE_QUEUE) !== queueStorageKey) break;
       const item = queue[index];
       let result;
       if (item.kind === 'order_rpc') {
@@ -3430,9 +3465,19 @@ export const posService = {
       }
     }
     // รายการที่เข้าคิวเพิ่มระหว่างซิงค์ (ต่อท้ายคิว) ต้องเก็บไว้ด้วย
-    const addedDuringFlush = this.getOfflineQueue().slice(queue.length);
+    let latestQueue = [];
+    try {
+      latestQueue = JSON.parse(localStorage.getItem(queueStorageKey) || '[]');
+    } catch {
+      latestQueue = [];
+    }
+    const addedDuringFlush = (Array.isArray(latestQueue) ? latestQueue : []).slice(queue.length);
     const remaining = [...queue.slice(index), ...addedDuringFlush];
-    setLocal(STORAGE_KEYS.OFFLINE_QUEUE, remaining);
+    try {
+      localStorage.setItem(queueStorageKey, JSON.stringify(remaining));
+    } catch (err) {
+      console.error('Failed to save offline queue:', err);
+    }
     return { synced, remaining: remaining.length, failed };
     } finally {
       offlineFlushRunning = false;
@@ -5169,9 +5214,10 @@ export const posService = {
 
   consumePendingPOSAction() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEYS.PENDING_POS_ACTION);
+      const key = scopedStorageKey(STORAGE_KEYS.PENDING_POS_ACTION);
+      const raw = localStorage.getItem(key);
       if (!raw) return null;
-      localStorage.removeItem(STORAGE_KEYS.PENDING_POS_ACTION);
+      localStorage.removeItem(key);
       return JSON.parse(raw);
     } catch {
       return null;
@@ -5202,7 +5248,7 @@ export const posService = {
       if (this.getOfflineQueue().length > 0) {
         throw new Error('ยังมีรายการรอซิงค์ในเครื่องนี้ กรุณาซิงค์ให้เสร็จก่อนรีเซ็ต');
       }
-      const { error } = await supabase.rpc('siampos_reset_shop', { p_level: lvl, p_reset_id: resetId });
+      const { error } = await branchRpcCall('siampos_reset_shop', { p_level: lvl, p_reset_id: resetId });
       if (error) throw new Error(rpcMissingMessage(error));
     }
 
@@ -5249,6 +5295,9 @@ export const posService = {
       mode: useRemote ? 'supabase' : 'demo',
       exportedAt: new Date().toISOString(),
       shopName: shopSettings.shopName || '',
+      // สาขาของไฟล์สำรอง (beta 0.5.1) กู้คืนได้เฉพาะสาขาเดิม
+      branchCode: getActiveBranch()?.code || '',
+      branchIsHeadquarters: getActiveBranch() ? Boolean(getActiveBranch().is_headquarters) : true,
       counts,
       skipped,
       tables,
@@ -5274,13 +5323,24 @@ export const posService = {
           : 'ไฟล์นี้สำรองจากฐานข้อมูลจริง กู้คืนในโหมด Demo ไม่ได้'
       );
     }
+    // ไฟล์ของสาขาอื่นกู้คืนไม่ได้ (id ของข้อมูลซ้ำกับสาขาต้นทาง) / ไฟล์เก่าที่ไม่มีสาขา = ของสำนักงานใหญ่
+    const activeBranch = getActiveBranch();
+    if (activeBranch) {
+      const fileBranch = backup.branchCode || '';
+      const sameBranch = fileBranch ? fileBranch === activeBranch.code : Boolean(activeBranch.is_headquarters);
+      if (!sameBranch) {
+        throw new Error(
+          `ไฟล์นี้สำรองจาก${fileBranch ? `สาขา ${fileBranch}` : 'สำนักงานใหญ่'} กู้คืนได้เฉพาะสาขาเดิม (ตอนนี้อยู่สาขา ${activeBranch.code})`
+        );
+      }
+    }
     const resetId = generateUuid();
     const resetAt = new Date().toISOString();
     const results = [];
 
     if (useRemote) {
       if (!isOnline()) throw new Error('ต้องเชื่อมต่ออินเทอร์เน็ตก่อนกู้คืนข้อมูล');
-      const { error } = await supabase.rpc('siampos_reset_shop', { p_level: 3, p_reset_id: resetId });
+      const { error } = await branchRpcCall('siampos_reset_shop', { p_level: 3, p_reset_id: resetId });
       if (error) throw new Error(rpcMissingMessage(error));
 
       for (const { table } of BACKUP_TABLES) {
@@ -5289,7 +5349,10 @@ export const posService = {
         let inserted = 0;
         let tableError = null;
         for (let i = 0; i < rows.length; i += RESTORE_CHUNK_SIZE) {
-          const chunk = rows.slice(i, i + RESTORE_CHUNK_SIZE);
+          // ฐานข้อมูลที่ยังไม่รัน Migration beta 0.5.1 ไม่มีคอลัมน์ branch_id (ตัวกลางใส่สาขาให้เองเมื่อรันแล้ว)
+          const chunk = rows
+            .slice(i, i + RESTORE_CHUNK_SIZE)
+            .map((row) => (getDataBranchId() ? row : (({ branch_id: _b, ...rest }) => rest)(row)));
           const { error: insertError } = await supabase.from(table).upsert(chunk);
           if (insertError) {
             tableError = insertError.message;

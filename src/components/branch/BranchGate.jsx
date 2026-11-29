@@ -5,6 +5,7 @@ import { branchService, MEMBER_ROLE_LABELS } from '../../services/branchService'
 import { BranchContext } from '../../context/BranchContext';
 import { formatBranchLabel } from '../../utils/branches';
 import { signOutShop } from '../auth/ShopAuthGate';
+import { posService } from '../../services/posService';
 import BranchFormModal from './BranchFormModal';
 
 /**
@@ -34,7 +35,13 @@ export default function BranchGate({ children }) {
     setUserId(uid);
     try {
       const res = await branchService.loadAccess(uid);
-      setState({ phase: res.status, access: res.access, offline: Boolean(res.offline), sessionEmail: email });
+      setState({
+        phase: res.status,
+        access: res.access,
+        offline: Boolean(res.offline),
+        schemaReady: res.schemaReady !== false,
+        sessionEmail: email,
+      });
     } catch (err) {
       setState({ phase: 'error', error: err?.message || 'โหลดข้อมูลสาขาไม่สำเร็จ', sessionEmail: email });
     }
@@ -45,7 +52,11 @@ export default function BranchGate({ children }) {
   }, [load]);
 
   const access = state.access;
-  const activeBranches = useMemo(() => (access?.branches || []).filter((b) => b.is_active), [access]);
+  // ยังไม่รัน Migration beta 0.5.1 (แยกข้อมูลตามสาขา) = เข้าได้เฉพาะสำนักงานใหญ่
+  const activeBranches = useMemo(
+    () => (access?.branches || []).filter((b) => b.is_active && (state.schemaReady !== false || b.is_headquarters)),
+    [access, state.schemaReady]
+  );
   const validCurrent = useMemo(
     () => (current ? activeBranches.find((b) => b.code === current.code) || null : null),
     [current, activeBranches]
@@ -75,6 +86,20 @@ export default function BranchGate({ children }) {
   }, [state.phase, state.offline, access, validCurrent, activeBranches, current, userId]);
 
   const selectBranch = (branch) => {
+    // รายการรอซิงค์เป็นของสาขาเดิม จะส่งเมื่อกลับมาเปิดสาขานั้น
+    if (validCurrent && branch.code !== validCurrent.code) {
+      const pending = posService.getOfflineQueue().length;
+      if (
+        pending > 0 &&
+        !window.confirm(
+          `สาขา ${validCurrent.name || validCurrent.code} มีรายการรอซิงค์ ${pending} รายการ จะส่งขึ้นฐานข้อมูลเมื่อกลับมาเปิดสาขานี้อีกครั้ง
+
+เปลี่ยนสาขาเลยไหม?`
+        )
+      ) {
+        return;
+      }
+    }
     setCurrent(branchService.setCurrentBranch(branch, userId));
     setPicking(false);
   };
@@ -149,7 +174,11 @@ export default function BranchGate({ children }) {
       <MessageCard
         icon={<Building2 className="w-8 h-8 mx-auto text-amber-500" />}
         title="บัญชีนี้ยังไม่มีสิทธิ์เข้าสาขาใด"
-        detail={`ให้เจ้าของร้านหรือผู้ดูแลสาขาเพิ่มบัญชี ${access.email || state.sessionEmail || ''} เข้าสาขาที่ ตั้งค่า › สาขาและบัญชี`}
+        detail={
+          state.schemaReady === false && (access.branches || []).some((b) => b.is_active)
+            ? 'สาขาของบัญชีนี้ยังเปิดใช้ไม่ได้ ให้เจ้าของร้านรัน Migration beta 0.5.1 (แยกข้อมูลตามสาขา) บน Supabase ก่อน'
+            : `ให้เจ้าของร้านหรือผู้ดูแลสาขาเพิ่มบัญชี ${access.email || state.sessionEmail || ''} เข้าสาขาที่ ตั้งค่า › สาขาและบัญชี`
+        }
         actions={
           <>
             <button onClick={load} className="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-bold flex items-center justify-center gap-1.5">
@@ -168,6 +197,7 @@ export default function BranchGate({ children }) {
         access={access}
         currentCode={validCurrent?.code}
         offline={state.offline}
+        schemaReady={state.schemaReady !== false}
         onSelect={selectBranch}
         onCancel={validCurrent ? () => setPicking(false) : null}
         onReload={load}
@@ -273,7 +303,7 @@ function ClaimOwnerScreen({ email, onClaimed }) {
   );
 }
 
-function BranchPicker({ access, currentCode, offline, onSelect, onCancel, onReload }) {
+function BranchPicker({ access, currentCode, offline, schemaReady = true, onSelect, onCancel, onReload }) {
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState('');
   const branches = access.branches || [];
@@ -307,7 +337,8 @@ function BranchPicker({ access, currentCode, offline, onSelect, onCancel, onRelo
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {branches.map((b) => {
-            const disabled = !b.is_active;
+            const needsMigration = !schemaReady && !b.is_headquarters;
+            const disabled = !b.is_active || needsMigration;
             const isCurrent = b.code === currentCode;
             return (
               <button
@@ -344,7 +375,10 @@ function BranchPicker({ access, currentCode, offline, onSelect, onCancel, onRelo
                 )}
                 <div className="mt-2 flex gap-1.5">
                   {isCurrent && <span className="text-[10px] font-bold text-indigo-600">● สาขาที่ใช้อยู่</span>}
-                  {disabled && <span className="text-[10px] font-bold">ปิดใช้งาน</span>}
+                  {!b.is_active && <span className="text-[10px] font-bold">ปิดใช้งาน</span>}
+                  {b.is_active && needsMigration && (
+                    <span className="text-[10px] font-bold">ต้องรัน Migration beta 0.5.1 ก่อนเข้าสาขานี้</span>
+                  )}
                 </div>
               </button>
             );
