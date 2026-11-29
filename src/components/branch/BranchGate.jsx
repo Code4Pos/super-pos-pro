@@ -405,9 +405,9 @@ function BranchPicker({ access, currentCode, offline, schemaReady = true, onSele
         <BranchFormModal
           existingBranches={branches}
           onClose={() => setCreating(false)}
-          onSaved={async (_saved, warning) => {
+          onSaved={async (_saved, warning, info) => {
             setCreating(false);
-            setNotice(warning || '');
+            setNotice(warning || info || '');
             await onReload();
           }}
         />

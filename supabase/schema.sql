@@ -1598,3 +1598,262 @@ GRANT EXECUTE ON FUNCTION siampos_current_branch() TO authenticated;
 GRANT EXECUTE ON FUNCTION siampos_hq_branch() TO authenticated;
 
 NOTIFY pgrst, 'reload schema';
+
+-- =====================================================================
+-- Migration beta 0.5.2: ระบบสาขา รอบ 2B — ข้อมูลเริ่มต้นของสาขาใหม่ (คัดลอกจากสาขาอื่น / เริ่มใหม่)
+-- siampos_init_branch_data(p_target, p_source, p_options) — เฉพาะ Owner, transaction เดียว (ผิดพลาด = ไม่สร้างอะไรเลย)
+-- p_source ว่าง = เริ่มใหม่ (แถวค่าตั้งร้าน setupRequired = true → แอปเข้าขั้นตอนสร้างร้าน)
+-- p_options (เมื่อคัดลอก): { settings, catalog, products, rules, suppliers, warehouses, customers, users } = true/false
+--   products ต้องมี catalog (หมวดหมู่ + หน่วย) / rules ต้องมี products
+-- ไม่คัดลอก: สต็อก (เริ่ม 0) ล็อต บิล เอกสาร ยอดค้าง ประวัติสต็อก
+-- สาขาปลายทางต้องยังไม่มีสินค้า ลูกค้า หรือบิล
+-- =====================================================================
+CREATE OR REPLACE FUNCTION siampos_init_branch_data(p_target TEXT, p_source TEXT DEFAULT NULL, p_options JSONB DEFAULT '{}'::jsonb)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_opt JSONB := COALESCE(p_options, '{}'::jsonb);
+  v_settings BOOLEAN := COALESCE((v_opt->>'settings')::boolean, FALSE);
+  v_products BOOLEAN := COALESCE((v_opt->>'products')::boolean, FALSE);
+  v_rules BOOLEAN := COALESCE((v_opt->>'rules')::boolean, FALSE) AND COALESCE((v_opt->>'products')::boolean, FALSE);
+  v_catalog BOOLEAN := COALESCE((v_opt->>'catalog')::boolean, FALSE) OR COALESCE((v_opt->>'products')::boolean, FALSE);
+  v_suppliers BOOLEAN := COALESCE((v_opt->>'suppliers')::boolean, FALSE);
+  v_warehouses BOOLEAN := COALESCE((v_opt->>'warehouses')::boolean, FALSE);
+  v_customers BOOLEAN := COALESCE((v_opt->>'customers')::boolean, FALSE);
+  v_users BOOLEAN := COALESCE((v_opt->>'users')::boolean, FALSE);
+  v_target branches;
+  v_now TIMESTAMPTZ := NOW();
+  v_map JSONB := '{}'::jsonb;
+  v_counts JSONB := '{}'::jsonb;
+  v_n INTEGER;
+  v_hq_name TEXT;
+  -- ค่าตั้งที่เป็นของสาขาต้นทางเท่านั้น
+  v_drop_keys TEXT[] := ARRAY['shopResetId', 'shopResetAt', 'setupRequired'];
+BEGIN
+  IF NOT siampos_is_owner() THEN
+    RAISE EXCEPTION 'เฉพาะเจ้าของร้าน (Owner) เท่านั้นที่ตั้งข้อมูลเริ่มต้นของสาขาได้';
+  END IF;
+  SELECT * INTO v_target FROM branches WHERE code = p_target;
+  IF v_target.code IS NULL THEN
+    RAISE EXCEPTION 'ไม่พบสาขา %', p_target;
+  END IF;
+  IF NULLIF(p_source, '') IS NOT NULL THEN
+    IF p_source = p_target THEN
+      RAISE EXCEPTION 'สาขาต้นทางกับปลายทางต้องไม่ใช่สาขาเดียวกัน';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM branches WHERE code = p_source) THEN
+      RAISE EXCEPTION 'ไม่พบสาขาต้นทาง %', p_source;
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM products WHERE branch_id = p_target)
+     OR EXISTS (SELECT 1 FROM customers WHERE branch_id = p_target)
+     OR EXISTS (SELECT 1 FROM orders WHERE branch_id = p_target) THEN
+    RAISE EXCEPTION 'สาขา % มีข้อมูลแล้ว ตั้งข้อมูลเริ่มต้นได้เฉพาะสาขาที่ยังว่าง', p_target;
+  END IF;
+
+  -- ---------------- เริ่มใหม่ (ว่างเปล่า) ----------------
+  IF NULLIF(p_source, '') IS NULL THEN
+    SELECT shop_name INTO v_hq_name FROM shop_settings
+      WHERE id = 'default' AND branch_id = siampos_hq_branch();
+    DELETE FROM shop_settings WHERE branch_id = p_target;
+    INSERT INTO shop_settings (branch_id, id, shop_name, shop_address, shop_phone, shop_branch, config, updated_at)
+    VALUES (
+      p_target, 'default',
+      COALESCE(NULLIF(v_hq_name, ''), NULLIF(v_target.name, ''), 'ร้านค้า'),
+      v_target.address, v_target.phone, p_target,
+      jsonb_build_object('setupRequired', true),
+      v_now
+    );
+    RETURN jsonb_build_object('mode', 'fresh', 'branch_id', p_target);
+  END IF;
+
+  -- ---------------- คัดลอกจากสาขาต้นทาง ----------------
+  IF v_settings THEN
+    DELETE FROM shop_settings WHERE branch_id = p_target;
+    INSERT INTO shop_settings
+    SELECT (jsonb_populate_record(NULL::shop_settings,
+      to_jsonb(s)
+        || jsonb_build_object(
+          'branch_id', p_target,
+          'shop_branch', p_target,
+          'shop_address', COALESCE(NULLIF(v_target.address, ''), s.shop_address),
+          'shop_phone', COALESCE(NULLIF(v_target.phone, ''), s.shop_phone),
+          'config', COALESCE(s.config, '{}'::jsonb) - v_drop_keys,
+          'created_at', v_now,
+          'updated_at', v_now
+        )
+    )).*
+    FROM shop_settings s WHERE s.branch_id = p_source;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('shop_settings', v_n);
+  END IF;
+
+  IF v_catalog THEN
+    INSERT INTO categories
+    SELECT (jsonb_populate_record(NULL::categories, to_jsonb(c) || jsonb_build_object('branch_id', p_target, 'created_at', v_now))).*
+    FROM categories c WHERE c.branch_id = p_source
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('categories', v_n);
+    INSERT INTO units
+    SELECT (jsonb_populate_record(NULL::units, to_jsonb(u) || jsonb_build_object('branch_id', p_target, 'created_at', v_now))).*
+    FROM units u WHERE u.branch_id = p_source
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('units', v_n);
+  END IF;
+
+  IF v_suppliers THEN
+    INSERT INTO suppliers
+    SELECT (jsonb_populate_record(NULL::suppliers, to_jsonb(x) || jsonb_build_object('branch_id', p_target, 'created_at', v_now, 'updated_at', v_now))).*
+    FROM suppliers x WHERE x.branch_id = p_source
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('suppliers', v_n);
+  END IF;
+
+  IF v_warehouses THEN
+    INSERT INTO warehouses
+    SELECT (jsonb_populate_record(NULL::warehouses, to_jsonb(w) || jsonb_build_object('branch_id', p_target, 'created_at', v_now, 'updated_at', v_now))).*
+    FROM warehouses w WHERE w.branch_id = p_source
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('warehouses', v_n);
+  END IF;
+
+  IF v_products THEN
+    -- id ใหม่ของสินค้าทุกตัว (id สินค้าใช้ร่วมกันทั้งฐานข้อมูล)
+    SELECT COALESCE(jsonb_object_agg(p.id::text, gen_random_uuid()::text), '{}'::jsonb) INTO v_map
+      FROM products p WHERE p.branch_id = p_source AND NOT COALESCE(p.is_trashed, FALSE);
+    INSERT INTO products
+    SELECT (jsonb_populate_record(NULL::products,
+      to_jsonb(p) || jsonb_build_object(
+        'id', v_map->>(p.id::text),
+        'branch_id', p_target,
+        'stock', 0,
+        'linked_product_id', NULL,
+        'created_at', v_now,
+        'updated_at', v_now
+      )
+    )).*
+    FROM products p WHERE p.branch_id = p_source AND NOT COALESCE(p.is_trashed, FALSE);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('products', v_n);
+    -- สินค้ารอง → สินค้าหลักตัวใหม่ (สินค้าหลักอยู่ในถังขยะ = ไม่ผูก)
+    UPDATE products t
+      SET linked_product_id = (v_map->>(s.linked_product_id::text))::uuid
+      FROM products s
+      WHERE t.branch_id = p_target
+        AND s.branch_id = p_source
+        AND t.id::text = v_map->>(s.id::text)
+        AND s.linked_product_id IS NOT NULL
+        AND v_map ? (s.linked_product_id::text);
+  END IF;
+
+  IF v_rules THEN
+    INSERT INTO wholesale_rules
+    SELECT (jsonb_populate_record(NULL::wholesale_rules,
+      to_jsonb(r) || jsonb_build_object(
+        'id', CASE WHEN r.id LIKE 'ws-rule-sync-%' AND v_map ? r.product_id
+                   THEN 'ws-rule-sync-' || (v_map->>r.product_id)
+                   ELSE r.id || '@' || p_target END,
+        'branch_id', p_target,
+        'product_id', v_map->>r.product_id,
+        'product_ids', COALESCE((
+          SELECT jsonb_agg(v_map->>e.value) FROM jsonb_array_elements_text(COALESCE(r.product_ids, '[]'::jsonb)) e
+          WHERE v_map ? e.value
+        ), '[]'::jsonb),
+        'created_at', v_now,
+        'updated_at', v_now
+      )
+    )).*
+    FROM wholesale_rules r
+    WHERE r.branch_id = p_source
+      AND ((r.product_id IS NOT NULL AND v_map ? r.product_id)
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.product_ids, '[]'::jsonb)) e WHERE v_map ? e.value));
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('wholesale_rules', v_n);
+
+    INSERT INTO special_rules
+    SELECT (jsonb_populate_record(NULL::special_rules,
+      to_jsonb(r) || jsonb_build_object(
+        'id', r.id || '@' || p_target,
+        'branch_id', p_target,
+        'product_id', v_map->>r.product_id,
+        'product_ids', COALESCE((
+          SELECT jsonb_agg(v_map->>e.value) FROM jsonb_array_elements_text(COALESCE(r.product_ids, '[]'::jsonb)) e
+          WHERE v_map ? e.value
+        ), '[]'::jsonb),
+        'created_at', v_now,
+        'updated_at', v_now
+      )
+    )).*
+    FROM special_rules r
+    WHERE r.branch_id = p_source
+      AND ((r.product_id IS NOT NULL AND v_map ? r.product_id)
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.product_ids, '[]'::jsonb)) e WHERE v_map ? e.value));
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('special_rules', v_n);
+  END IF;
+
+  IF v_customers THEN
+    INSERT INTO customers
+    SELECT (jsonb_populate_record(NULL::customers,
+      to_jsonb(c) || jsonb_build_object(
+        'id', gen_random_uuid(),
+        'branch_id', p_target,
+        'total_spent', 0,
+        'order_count', 0,
+        'points', 0,
+        'created_at', v_now,
+        'updated_at', v_now
+      )
+    )).*
+    FROM customers c WHERE c.branch_id = p_source;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('customers', v_n);
+  END IF;
+
+  IF v_users THEN
+    INSERT INTO app_users
+    SELECT (jsonb_populate_record(NULL::app_users,
+      to_jsonb(u) || jsonb_build_object(
+        'id', 'usr-' || replace(gen_random_uuid()::text, '-', ''),
+        'branch_id', p_target,
+        'created_at', v_now,
+        'updated_at', v_now
+      )
+    )).*
+    FROM app_users u WHERE u.branch_id = p_source;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_counts := v_counts || jsonb_build_object('app_users', v_n);
+  END IF;
+
+  RETURN jsonb_build_object('mode', 'copy', 'branch_id', p_target, 'source', p_source, 'counts', v_counts);
+END;
+$$;
+
+-- สาขายังว่างไหม (ใช้แสดงปุ่ม "ตั้งข้อมูลเริ่มต้น") — เฉพาะ Owner
+CREATE OR REPLACE FUNCTION siampos_branch_is_empty(p_branch TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT siampos_is_owner() THEN
+    RAISE EXCEPTION 'เฉพาะเจ้าของร้าน (Owner)';
+  END IF;
+  RETURN NOT (
+    EXISTS (SELECT 1 FROM products WHERE branch_id = p_branch)
+    OR EXISTS (SELECT 1 FROM customers WHERE branch_id = p_branch)
+    OR EXISTS (SELECT 1 FROM orders WHERE branch_id = p_branch)
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION siampos_init_branch_data(TEXT, TEXT, JSONB) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION siampos_branch_is_empty(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION siampos_init_branch_data(TEXT, TEXT, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION siampos_branch_is_empty(TEXT) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';

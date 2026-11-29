@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Building2, Plus, Pencil, Users, KeyRound, Loader2, UserPlus, Ban, CheckCircle2, Trash2, Info, Crown, RefreshCw,
+  Building2, Plus, Pencil, Database, Users, KeyRound, Loader2, UserPlus, Ban, CheckCircle2, Trash2, Info, Crown, RefreshCw,
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { useBranch } from '../../context/BranchContext';
 import { branchService, MEMBER_ROLE_LABELS, MIN_ACCOUNT_PASSWORD } from '../../services/branchService';
 import { formatBranchLabel } from '../../utils/branches';
 import BranchFormModal from '../branch/BranchFormModal';
+import { BranchInitModal, describeInitResult } from '../branch/BranchDataSource';
 
 const card = 'bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3';
 const input = 'w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
@@ -152,6 +153,27 @@ function BranchListCard() {
   const { showToast } = usePOS();
   const { branches, refresh } = useBranch();
   const [editing, setEditing] = useState(null); // null = ปิด, 'new' = สร้าง, object = แก้ไข
+  const [initTarget, setInitTarget] = useState(null);
+  // สาขาที่ยังว่าง (ไม่มีสินค้า ลูกค้า บิล) แสดงปุ่ม "ตั้งข้อมูลเริ่มต้น"
+  const [emptyCodes, setEmptyCodes] = useState(() => new Set());
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const next = new Set();
+      for (const b of branches) {
+        if (b.is_headquarters) continue;
+        try {
+          if ((await branchService.isBranchEmpty(b.code)) === true) next.add(b.code);
+        } catch {
+          // ignore
+        }
+      }
+      if (active) setEmptyCodes(next);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [branches]);
 
   return (
     <div className={card}>
@@ -167,7 +189,7 @@ function BranchListCard() {
         </button>
       </div>
       <p className="text-[11px] text-slate-500">
-        รอบนี้ทุกสาขายังใช้ข้อมูลสินค้า ลูกค้า และสต็อกชุดเดียวกัน (แยกข้อมูลตามสาขาในเวอร์ชันถัดไป) ที่อยู่ของสาขาใช้บนใบเสร็จและใบกำกับภาษี
+        แต่ละสาขามีสินค้า ลูกค้า สต็อก บิล และค่าตั้งร้านของตัวเอง ที่อยู่ของสาขาใช้บนใบเสร็จและใบกำกับภาษี
       </p>
       <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl">
         {branches.map((b) => (
@@ -184,6 +206,15 @@ function BranchListCard() {
                 {b.phone ? ` · ${b.phone}` : ''}
               </p>
             </div>
+            {emptyCodes.has(b.code) && (
+              <button
+                onClick={() => setInitTarget(b)}
+                className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                title="สาขานี้ยังว่าง: คัดลอกข้อมูลจากสาขาอื่น หรือตั้งเป็นเริ่มใหม่"
+              >
+                <Database className="w-3.5 h-3.5" /> ตั้งข้อมูลเริ่มต้น
+              </button>
+            )}
             <button onClick={() => setEditing(b)} className="p-2 rounded-lg hover:bg-slate-100 text-slate-600" title="แก้ไขสาขา">
               <Pencil className="w-4 h-4" />
             </button>
@@ -195,9 +226,21 @@ function BranchListCard() {
           branch={editing === 'new' ? null : editing}
           existingBranches={branches}
           onClose={() => setEditing(null)}
-          onSaved={async (saved, warning) => {
+          onSaved={async (saved, warning, info) => {
             setEditing(null);
-            showToast(warning || `บันทึกสาขา ${saved.name} แล้ว`, warning ? 'warning' : 'success');
+            showToast(warning || `บันทึกสาขา ${saved.name} แล้ว${info ? ` — ${info}` : ''}`, warning ? 'warning' : 'success');
+            await refresh();
+          }}
+        />
+      )}
+      {initTarget && (
+        <BranchInitModal
+          branch={initTarget}
+          branches={branches.filter((b) => b.is_active)}
+          onClose={() => setInitTarget(null)}
+          onDone={async (result) => {
+            setInitTarget(null);
+            showToast(`${initTarget.name}: ${describeInitResult(result)}`, 'success');
             await refresh();
           }}
         />

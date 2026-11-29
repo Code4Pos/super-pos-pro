@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Building2, Loader2, UserPlus } from 'lucide-react';
 import { branchService, MIN_ACCOUNT_PASSWORD } from '../../services/branchService';
 import { formatBranchLabel } from '../../utils/branches';
+import { BranchDataSourceFields, initialDataSource, describeInitResult } from './BranchDataSource';
 
 /**
  * ฟอร์มสร้าง/แก้ไขสาขา (เจ้าของร้านเท่านั้น)
@@ -17,6 +18,9 @@ export default function BranchFormModal({ branch = null, existingBranches = [], 
     is_active: branch ? branch.is_active !== false : true,
   }));
   const [admin, setAdmin] = useState({ email: '', display_name: '', password: '' });
+  // ข้อมูลเริ่มต้นของสาขาใหม่ (beta 0.5.2): คัดลอกจากสาขาอื่น / เริ่มใหม่
+  const sourceBranches = existingBranches.filter((b) => b.is_active !== false);
+  const [dataSource, setDataSource] = useState(() => initialDataSource(sourceBranches));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -42,7 +46,15 @@ export default function BranchFormModal({ branch = null, existingBranches = [], 
       setSaving(false);
       return setError(err.message);
     }
-    let warning = '';
+    const warnings = [];
+    let info = '';
+    if (isNew) {
+      try {
+        info = describeInitResult(await branchService.initBranchData(saved.code, dataSource));
+      } catch (err) {
+        warnings.push(`ตั้งข้อมูลเริ่มต้นไม่สำเร็จ (${err.message}) ทำใหม่ได้ที่ปุ่ม "ตั้งข้อมูลเริ่มต้น" ในหน้าสาขาและบัญชี`);
+      }
+    }
     if (isNew && adminEmail) {
       try {
         await branchService.staffAction('create_member', {
@@ -53,18 +65,18 @@ export default function BranchFormModal({ branch = null, existingBranches = [], 
           role: 'admin',
         });
       } catch (err) {
-        warning = `สร้างสาขาแล้ว แต่เพิ่มผู้ดูแลไม่สำเร็จ: ${err.message}`;
+        warnings.push(`เพิ่มผู้ดูแลไม่สำเร็จ: ${err.message}`);
       }
     }
     setSaving(false);
-    onSaved?.(saved, warning);
+    onSaved?.(saved, warnings.length ? `สร้างสาขาแล้ว แต่${warnings.join(' / ')}` : '', info);
   };
 
   const input = 'w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
     <div className="fixed inset-0 z-[90] bg-slate-900/60 flex items-center justify-center p-3">
-      <form onSubmit={handleSubmit} className="w-full max-w-md max-h-[92dvh] overflow-y-auto bg-white rounded-3xl text-slate-900">
+      <form onSubmit={handleSubmit} className="w-full max-w-lg max-h-[92dvh] overflow-y-auto bg-white rounded-3xl text-slate-900">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <h2 className="font-extrabold flex items-center gap-2">
             <Building2 className="w-5 h-5 text-indigo-600" /> {isNew ? 'สร้างสาขาใหม่' : `แก้ไขสาขา ${branch.code}`}
@@ -105,6 +117,13 @@ export default function BranchFormModal({ branch = null, existingBranches = [], 
               <input type="checkbox" checked={form.is_active} onChange={(e) => set({ is_active: e.target.checked })} className="w-4 h-4" />
               เปิดใช้งานสาขานี้ (ปิด = พนักงานของสาขาเข้าไม่ได้)
             </label>
+          )}
+
+          {isNew && sourceBranches.length > 0 && (
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <p className="text-xs font-extrabold">ข้อมูลเริ่มต้นของสาขา</p>
+              <BranchDataSourceFields value={dataSource} onChange={setDataSource} sourceBranches={sourceBranches} />
+            </div>
           )}
 
           {isNew && (

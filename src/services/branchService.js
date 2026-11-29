@@ -10,6 +10,7 @@ import { printerService } from './printerService';
 import { normalizeBranchCode } from '../utils/docNumbers';
 import { normalizeBranches } from '../utils/branches';
 import { getBranchSchemaReady, setBranchSchemaReady } from '../utils/branchScope';
+import { planBranchClone, CLONE_KEYS } from '../utils/branchClone';
 
 export const MEMBER_ROLE_LABELS = {
   owner: 'เจ้าของร้าน',
@@ -202,6 +203,21 @@ function mirrorBranchToShopSettings(branch) {
 }
 
 // ---------------------------------------------------------------------
+// โหมดสาธิต: ข้อมูลของสาขาใดก็ได้ในเครื่อง (สำนักงานใหญ่ = key เดิม, สาขาอื่น = key:รหัส)
+// ---------------------------------------------------------------------
+function demoBranchKey(baseKey, branch) {
+  return !branch || branch.is_headquarters ? baseKey : `${baseKey}:${branch.code}`;
+}
+
+function demoBranchIsEmpty(branch) {
+  const has = (base) => {
+    const list = readJson(demoBranchKey(base, branch), []);
+    return Array.isArray(list) && list.length > 0;
+  };
+  return !has(CLONE_KEYS.PRODUCTS) && !has(CLONE_KEYS.CUSTOMERS) && !has('siampos_orders_v1');
+}
+
+// ---------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------
 export const branchService = {
@@ -382,6 +398,66 @@ export const branchService = {
       throw new Error(error.message || 'ทำรายการไม่สำเร็จ');
     }
     throw new Error('ทำรายการไม่สำเร็จ');
+  },
+
+  /**
+   * สาขายังว่างไหม (ไม่มีสินค้า ลูกค้า บิล) — ตั้งข้อมูลเริ่มต้นได้เฉพาะสาขาที่ยังว่าง
+   * สาขาที่ยังไม่เคยเปิดในเครื่อง (โหมดสาธิต) = ว่าง / ฐานข้อมูลยังไม่รัน Migration beta 0.5.2 = null (ไม่รู้)
+   */
+  async isBranchEmpty(code) {
+    if (!supabase) {
+      const branch = readDemoStore().branches.find((b) => b.code === code);
+      return branch ? demoBranchIsEmpty(branch) : false;
+    }
+    const { data, error } = await supabase.rpc('siampos_branch_is_empty', { p_branch: code });
+    if (error) {
+      if (isMissingFunctionError(error)) return null;
+      throw new Error(error.message);
+    }
+    return data === true;
+  },
+
+  /**
+   * ตั้งข้อมูลเริ่มต้นของสาขา (เฉพาะ Owner, สาขาต้องยังว่าง)
+   * mode 'copy' = คัดลอกจาก sourceCode ตาม options (utils/branchClone.js CLONE_OPTIONS) / 'fresh' = เริ่มใหม่ (เข้าขั้นตอนสร้างร้าน)
+   */
+  async initBranchData(targetCode, { mode, sourceCode = null, options = {} }) {
+    if (mode === 'copy' && !sourceCode) throw new Error('กรุณาเลือกสาขาต้นทาง');
+    if (!supabase) {
+      const store = readDemoStore();
+      const target = store.branches.find((b) => b.code === targetCode);
+      const sourceBranch = store.branches.find((b) => b.code === sourceCode);
+      if (!target) throw new Error(`ไม่พบสาขา ${targetCode}`);
+      if (mode === 'copy' && !sourceBranch) throw new Error(`ไม่พบสาขาต้นทาง ${sourceCode}`);
+      if (!demoBranchIsEmpty(target)) throw new Error(`สาขา ${targetCode} มีข้อมูลแล้ว ตั้งข้อมูลเริ่มต้นได้เฉพาะสาขาที่ยังว่าง`);
+      const hq = store.branches.find((b) => b.is_headquarters);
+      const source = {};
+      if (sourceBranch) {
+        Object.values(CLONE_KEYS).forEach((base) => {
+          source[base] = readJson(demoBranchKey(base, sourceBranch), undefined);
+        });
+      }
+      const hqSettings = readJson(demoBranchKey(CLONE_KEYS.SHOP_SETTINGS, hq), null);
+      const { data, counts } = planBranchClone({
+        mode,
+        source,
+        options,
+        target,
+        hqShopName: hqSettings?.shopName || printerService.getSettings().shopName || '',
+      });
+      Object.entries(data).forEach(([base, value]) => writeJson(demoBranchKey(base, target), value));
+      return { mode, branch_id: targetCode, counts };
+    }
+    const { data, error } = await supabase.rpc('siampos_init_branch_data', {
+      p_target: targetCode,
+      p_source: mode === 'copy' ? sourceCode : null,
+      p_options: mode === 'copy' ? options : {},
+    });
+    if (error) {
+      if (isMissingFunctionError(error)) throw new Error('ต้องรัน Migration beta 0.5.2 บน Supabase ก่อน');
+      throw new Error(error.message);
+    }
+    return data;
   },
 
   // เปลี่ยนรหัสผ่านของบัญชีตัวเอง

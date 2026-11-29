@@ -6,6 +6,7 @@ import { sanitizeDeviceCode } from '../../utils/device';
 import { readFileAsText } from '../../utils/download';
 import { isValidThaiTaxId } from '../../utils/credit';
 import DangerActionModal from '../settings/DangerActionModal';
+import { useBranch } from '../../context/BranchContext';
 
 const STEPS = [
   { id: 'shop', label: 'ข้อมูลร้าน', icon: Store },
@@ -22,16 +23,19 @@ const inputClass =
  * ข้อมูลร้าน → สร้างผู้ดูแลระบบ → ตั้งค่าเครื่องนี้ → เริ่มร้านใหม่ หรือกู้คืนจากไฟล์สำรอง
  */
 export default function ShopSetupWizard() {
-  const { updatePrinterSettings, saveUser, restoreShopBackup, dbMode, showToast } = usePOS();
+  const { updatePrinterSettings, saveUser, restoreShopBackup, dbMode, showToast, printerSettings } = usePOS();
+  // สาขาใหม่แบบเริ่มใหม่ (beta 0.5.2): ชื่อร้าน/ที่อยู่/เบอร์ ตั้งไว้ให้จากสาขาตอนสร้าง แก้ได้
+  const branchCtx = useBranch();
+  const branchSetup = branchCtx.enabled && !branchCtx.branch.is_headquarters;
   const fileRef = useRef(null);
   const [stepIndex, setStepIndex] = useState(0);
-  const [shop, setShop] = useState({
-    shopName: '',
-    shopAddress: '',
-    shopPhone: '',
+  const [shop, setShop] = useState(() => ({
+    shopName: branchSetup ? printerSettings?.shopName || '' : '',
+    shopAddress: branchSetup ? branchCtx.branch.address || printerSettings?.shopAddress || '' : '',
+    shopPhone: branchSetup ? branchCtx.branch.phone || printerSettings?.shopPhone || '' : '',
     vatRegistered: false,
     shopTaxId: '',
-  });
+  }));
   const [admin, setAdmin] = useState({ name: '', pin: '', pin2: '' });
   const [device, setDevice] = useState(() => {
     const d = posService.getDeviceSettings();
@@ -102,9 +106,14 @@ export default function ShopSetupWizard() {
     <div className="min-h-[100dvh] bg-slate-100 flex items-center justify-center p-3 sm:p-6">
       <div className="bg-white w-full max-w-lg rounded-2xl border border-slate-200 overflow-hidden">
         <div className="px-5 py-4 bg-indigo-600 text-white">
-          <div className="text-base font-extrabold">สร้างร้านใหม่</div>
+          <div className="text-base font-extrabold">
+            {branchSetup ? `ตั้งค่าสาขา ${branchCtx.branch.name || branchCtx.branch.code}` : 'สร้างร้านใหม่'}
+          </div>
           <div className="text-xs text-indigo-100">
-            ร้านถูกคืนค่าโรงงานแล้ว ตั้งค่าเริ่มต้นให้ครบเพื่อเริ่มใช้งาน ({dbMode === 'supabase' ? 'ฐานข้อมูลจริง' : 'Demo'})
+            {branchSetup
+              ? `สาขา ${branchCtx.branch.code} เริ่มแบบว่างเปล่า ตั้งค่าเริ่มต้นให้ครบเพื่อเริ่มใช้งาน`
+              : 'ร้านถูกคืนค่าโรงงานแล้ว ตั้งค่าเริ่มต้นให้ครบเพื่อเริ่มใช้งาน'}{' '}
+            ({dbMode === 'supabase' ? 'ฐานข้อมูลจริง' : 'Demo'})
           </div>
         </div>
 
